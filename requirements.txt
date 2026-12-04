@@ -1,8 +1,14 @@
 fastapi
 uvicorn[standard]
 python-multipart
+pydantic
+numpy
+pillow
 opencv-python
 deepface
+tf-keras
+retina-face
+mtcnn
 mediapipe
 ultralytics
 silero-vad
