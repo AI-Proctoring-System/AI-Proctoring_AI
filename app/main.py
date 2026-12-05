@@ -1,4 +1,4 @@
-import os
+﻿import os
 import sys
 
 # Ensure UTF-8 encoding on Windows before importing ML libraries
@@ -7,6 +7,7 @@ if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+
 if hasattr(sys.stderr, "reconfigure"):
     try:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -19,22 +20,25 @@ os.environ.setdefault("PYTHONUTF8", "1")
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import face_verification
 from app.services.face_service import get_model_status, warmup_models
+from app.services.vision_service import InvalidImageError, analyze_frame_bytes
+
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+
 logger = logging.getLogger("ai_service")
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    logger.info("Starting AI Proctoring Service — warming up pretrained ML models...")
+    logger.info("Starting AI Proctoring Service - warming up pretrained ML models...")
     status = warmup_models()
     logger.info("Pretrained ML models status: %s", status)
     yield
@@ -43,15 +47,19 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="AI Proctoring System - AI Service",
-    description="Backend service providing pretrained AI capabilities (ID Card Face Extraction, ArcFace + FaceNet512 Identity Verification, Anti-Spoofing, and Live Monitoring) for the Online Proctoring System.",
+    description=(
+        "AI capabilities including face verification, object detection, "
+        "and live exam monitoring."
+    ),
     version="1.0.0",
     lifespan=lifespan,
 )
 
+
 # Configure CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Adjust this in production
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -70,9 +78,28 @@ def read_root():
 def health_check():
     model_info = get_model_status()
     return {
-        "status": "ok" if model_info["ready"] else "warming_up",
+        "status": "healthy" if model_info["ready"] else "warming_up",
+        "service": "AI Proctoring AI Service",
         "models": model_info["models"],
     }
 
 
+@app.post("/api/vision/analyze")
+async def analyze_vision_frame(
+    file: UploadFile = File(...),
+    attempt_id: str | None = Form(None),
+):
+    """
+    Receives an exam webcam snapshot and optional attempt_id
+    for temporal smoothing, returning detected objects and violations.
+    """
+    contents = await file.read()
+
+    try:
+        return analyze_frame_bytes(contents, session_id=attempt_id)
+    except InvalidImageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# Register face-verification endpoints
 app.include_router(face_verification.router)
