@@ -2,3 +2,15 @@ venv/
 __pycache__/
 *.pyc
 .env
+# AI model weights
+models/*.pt
+models/*.pth
+
+# Runtime outputs
+runs/
+*.log
+models/*.tflite
+# Model weights inside app
+app/models/*.pt
+app/models/*.pth
+app/models/*.tflite
