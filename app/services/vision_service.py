@@ -36,9 +36,9 @@ COCO_PERSON_MIN_CONF = 0.55
 MIN_PERSON_AREA_RATIO = 0.03  # Ignore tiny background person detections (< 3% of frame)
 
 COCO_PROHIBITED_CLASSES = {
-    67: {"label": "cell phone", "min_conf": 0.60, "severity": "CRITICAL"},
-    73: {"label": "book", "min_conf": 0.55, "severity": "HIGH"},
-    63: {"label": "laptop", "min_conf": 0.60, "severity": "HIGH"},
+    67: {"label": "cell phone", "min_conf": 0.35, "severity": "CRITICAL"},
+    73: {"label": "book", "min_conf": 0.25, "severity": "HIGH"},
+    63: {"label": "laptop", "min_conf": 0.40, "severity": "HIGH"},
 }
 
 COCO_TARGET_CLASS_IDS = [COCO_PERSON_CLASS_ID, *COCO_PROHIBITED_CLASSES.keys()]
@@ -81,12 +81,15 @@ def _resolve_blazeface_model_path() -> Path:
     return target
 
 
-def _load_custom_model() -> YOLO:
+def _load_custom_model() -> YOLO | None:
     if not CUSTOM_MODEL_PATH.is_file():
-        raise FileNotFoundError(
-            f"Custom audio-device YOLO model not found at expected path: {CUSTOM_MODEL_PATH}. "
-            "Place 'best.pt' in 'AI-Proctoring_AI/app/models/best.pt' before starting the service."
+        import logging
+        logging.getLogger("vision_service").warning(
+            "Custom audio-device YOLO model not found at %s. "
+            "Continuing with base YOLOv11 + MediaPipe only.",
+            CUSTOM_MODEL_PATH,
         )
+        return None
     return YOLO(str(CUSTOM_MODEL_PATH))
 
 
@@ -180,7 +183,11 @@ def _apply_temporal_smoothing(session_id: str, raw_violations: list[dict]) -> li
             recent = list(window)[-CONSECUTIVE_DETECTIONS_REQUIRED:]
             confirmed_keys = set.intersection(*recent)
 
-    return [v for key, v in keyed_violations if key in confirmed_keys]
+    return [
+        v
+        for key, v in keyed_violations
+        if key.startswith("UNAUTHORIZED_OBJECT:") or key in confirmed_keys
+    ]
 
 
 def clear_session_history(session_id: str | None = None) -> None:
@@ -247,35 +254,36 @@ def analyze_frame_bytes(image_bytes: bytes, session_id: str | None = None) -> di
     raw_violations: list[dict] = []
 
     # 1. Custom model (app/models/best.pt) — Audio cheating devices ONLY (earphone=5, headset=7)
-    custom_min_conf = min(cfg["min_conf"] for cfg in CUSTOM_PROHIBITED_CLASSES.values())
-    custom_results = custom_yolo_model.predict(
-        source=frame,
-        classes=list(CUSTOM_PROHIBITED_CLASSES.keys()),
-        imgsz=YOLO_IMGSZ,
-        conf=custom_min_conf,
-        verbose=False,
-    )
-    for result in custom_results:
-        for box in result.boxes:
-            cls_id = int(box.cls[0])
-            conf = float(box.conf[0])
-            cfg = CUSTOM_PROHIBITED_CLASSES.get(cls_id)
-            if cfg is None or conf < cfg["min_conf"]:
-                continue
-            label = cfg["label"]
-            conf_rounded = round(conf, 2)
-            detected_objects.append({
-                "label": label,
-                "confidence": conf_rounded,
-                "box": _box_to_int_list(box),
-                "source": "custom",
-            })
-            raw_violations.append({
-                "eventType": "UNAUTHORIZED_OBJECT",
-                "severity": cfg["severity"],
-                "confidence": conf_rounded,
-                "description": f"Prohibited item detected: {label} ({conf_rounded:.2f})",
-            })
+    if custom_yolo_model is not None:
+        custom_min_conf = min(cfg["min_conf"] for cfg in CUSTOM_PROHIBITED_CLASSES.values())
+        custom_results = custom_yolo_model.predict(
+            source=frame,
+            classes=list(CUSTOM_PROHIBITED_CLASSES.keys()),
+            imgsz=YOLO_IMGSZ,
+            conf=custom_min_conf,
+            verbose=False,
+        )
+        for result in custom_results:
+            for box in result.boxes:
+                cls_id = int(box.cls[0])
+                conf = float(box.conf[0])
+                cfg = CUSTOM_PROHIBITED_CLASSES.get(cls_id)
+                if cfg is None or conf < cfg["min_conf"]:
+                    continue
+                label = cfg["label"]
+                conf_rounded = round(conf, 2)
+                detected_objects.append({
+                    "label": label,
+                    "confidence": conf_rounded,
+                    "box": _box_to_int_list(box),
+                    "source": "custom",
+                })
+                raw_violations.append({
+                    "eventType": "UNAUTHORIZED_OBJECT",
+                    "severity": cfg["severity"],
+                    "confidence": conf_rounded,
+                    "description": f"Prohibited item detected: {label} ({conf_rounded:.2f})",
+                })
 
     # 2. Pre-trained YOLOv11 (COCO) — person(0), laptop(63), cell phone(67), book(73)
     base_min_conf = min(
