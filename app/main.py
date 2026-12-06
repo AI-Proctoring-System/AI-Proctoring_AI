@@ -1,4 +1,4 @@
-﻿import os
+import os
 import sys
 
 # Ensure UTF-8 encoding on Windows before importing ML libraries
@@ -18,6 +18,7 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 os.environ.setdefault("PYTHONUTF8", "1")
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -36,11 +37,16 @@ logging.basicConfig(
 logger = logging.getLogger("ai_service")
 
 
+def _background_warmup() -> None:
+    logger.info("Background warmup: loading pretrained ML models...")
+    status = warmup_models()
+    logger.info("Background warmup complete. Models status: %s", status)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    logger.info("Starting AI Proctoring Service - warming up pretrained ML models...")
-    status = warmup_models()
-    logger.info("Pretrained ML models status: %s", status)
+    logger.info("Starting AI Proctoring Service (non-blocking model warmup)...")
+    threading.Thread(target=_background_warmup, daemon=True).start()
     yield
     logger.info("Shutting down AI Proctoring Service.")
 

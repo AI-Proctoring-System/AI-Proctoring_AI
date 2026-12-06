@@ -42,28 +42,33 @@ logger = logging.getLogger("face_service")
 # ---------------------------------------------------------------------------
 # Tuned Decision Thresholds (Cosine Distance on L2-normalized 512-D vectors)
 # ---------------------------------------------------------------------------
-# ID Card photo vs Live Webcam (accounts for print/lamination/age domain gap)
-ARCFACE_ID_THRESHOLD = 0.65        # DeepFace default: 0.68
-FACENET512_ID_THRESHOLD = 0.40     # DeepFace default: 0.30 (relaxed slightly for printed ID cards)
+# ID Card photo vs Live Webcam (accounts for print/lamination/age/lighting domain gap)
+ARCFACE_ID_THRESHOLD = 0.72        # DeepFace LFW default: 0.68
+FACENET512_ID_THRESHOLD = 0.48     # DeepFace LFW default: 0.30 (relaxed for printed ID cards)
 
 # Live Webcam vs Verified Live Baseline (continuous exam monitoring)
-ARCFACE_LIVE_THRESHOLD = 0.58
-FACENET512_LIVE_THRESHOLD = 0.34
+ARCFACE_LIVE_THRESHOLD = 0.64
+FACENET512_LIVE_THRESHOLD = 0.42
+
+# Fast primary detector (OpenCV YuNet runs in ~15-30ms on CPU with 5-point landmarks, vs RetinaFace ~3-8s)
+PRIMARY_LIVE_DETECTOR = "yunet"
+PRIMARY_ID_DETECTOR = "yunet"
+FALLBACK_ID_DETECTOR = "retinaface"
 
 # Minimum face detection confidence & size
-MIN_ID_FACE_CONFIDENCE = 0.80
-MIN_LIVE_FACE_CONFIDENCE = 0.85
+MIN_ID_FACE_CONFIDENCE = 0.65
+MIN_LIVE_FACE_CONFIDENCE = 0.70
 MIN_ID_FACE_PIXELS = 28
 MIN_LIVE_FACE_PIXELS = 40
 
 # Anti-spoofing threshold (MiniFASNet score in [0, 1])
-MIN_ANTISPOOF_SCORE = 0.45
+MIN_ANTISPOOF_SCORE = 0.40
 
 # Thread lock for TensorFlow / Keras inference safety under concurrent requests
 _MODEL_LOCK = threading.RLock()
 _MODELS_READY = False
 _MODEL_STATUS: Dict[str, Any] = {
-    "retinaface": False,
+    "yunet": False,
     "ArcFace": False,
     "Facenet512": False,
     "Fasnet": False,
@@ -71,13 +76,13 @@ _MODEL_STATUS: Dict[str, Any] = {
 
 
 def warmup_models() -> Dict[str, Any]:
-    """Pre-load all pretrained ML models into memory so requests execute quickly."""
+    """Pre-load essential pretrained ML models into memory so requests execute quickly."""
     global _MODELS_READY
     with _MODEL_LOCK:
         specs = [
-            ("face_detector", "retinaface"),
-            ("facial_recognition", "ArcFace"),
+            ("face_detector", PRIMARY_LIVE_DETECTOR),
             ("facial_recognition", "Facenet512"),
+            ("facial_recognition", "ArcFace"),
             ("spoofing", "Fasnet"),
         ]
         for task, name in specs:
@@ -93,9 +98,9 @@ def warmup_models() -> Dict[str, Any]:
                 _MODEL_STATUS[name] = False
 
         _MODELS_READY = bool(
-            _MODEL_STATUS["retinaface"]
-            and _MODEL_STATUS["ArcFace"]
-            and _MODEL_STATUS["Facenet512"]
+            _MODEL_STATUS.get(PRIMARY_LIVE_DETECTOR)
+            and _MODEL_STATUS.get("ArcFace")
+            and _MODEL_STATUS.get("Facenet512")
         )
         return dict(_MODEL_STATUS)
 
@@ -360,14 +365,18 @@ def _extract_faces_safe(
             logger.warning("extract_faces (%s, anti_spoofing=%s) failed: %s", detector_backend, anti_spoofing, exc)
             if anti_spoofing:
                 # Retry without anti_spoofing if FasNet encountered an edge-case crop error
-                faces = DeepFace.extract_faces(
-                    img_path=bgr_img,
-                    detector_backend=detector_backend,
-                    enforce_detection=False,
-                    align=align,
-                    expand_percentage=expand_percentage,
-                    anti_spoofing=False,
-                )
+                try:
+                    faces = DeepFace.extract_faces(
+                        img_path=bgr_img,
+                        detector_backend=detector_backend,
+                        enforce_detection=False,
+                        align=align,
+                        expand_percentage=expand_percentage,
+                        anti_spoofing=False,
+                    )
+                except Exception as exc2:
+                    logger.warning("extract_faces (%s, anti_spoofing=False) retry failed: %s", detector_backend, exc2)
+                    return []
             else:
                 return []
 
@@ -464,15 +473,17 @@ def extract_id_card_face(
             interpolation=cv2.INTER_AREA,
         )
 
-    # Search order:
-    # 1) Inside the ID card region (original -> CLAHE enhanced -> 90/270/180 rotations)
-    # 2) If ROI was provided and no face was found inside it, fall back to full frame
+    # Search order (fast MediaPipe first ~20ms/call, RetinaFace only as fallback):
+    # 1) Fast MediaPipe on original -> enhanced -> 90/270 rotations
+    # 2) RetinaFace fallback on original -> enhanced if MediaPipe found nothing
+    # 3) If ROI was provided and no face was found inside it, fall back to full frame
     candidates_to_try: List[Tuple[str, np.ndarray, str, int]] = [
-        ("roi_original", cropped_img, "retinaface", 0),
-        ("roi_enhanced", enhance_id_card_image(cropped_img), "retinaface", 0),
-        ("roi_rot90", _rotate_image(cropped_img, 90), "retinaface", 90),
-        ("roi_rot270", _rotate_image(cropped_img, 270), "retinaface", 270),
-        ("roi_rot180", _rotate_image(cropped_img, 180), "retinaface", 180),
+        ("roi_original_mp", cropped_img, PRIMARY_ID_DETECTOR, 0),
+        ("roi_enhanced_mp", enhance_id_card_image(cropped_img), PRIMARY_ID_DETECTOR, 0),
+        ("roi_rot90_mp", _rotate_image(cropped_img, 90), PRIMARY_ID_DETECTOR, 90),
+        ("roi_rot270_mp", _rotate_image(cropped_img, 270), PRIMARY_ID_DETECTOR, 270),
+        ("roi_original_rf", cropped_img, FALLBACK_ID_DETECTOR, 0),
+        ("roi_enhanced_rf", enhance_id_card_image(cropped_img), FALLBACK_ID_DETECTOR, 0),
     ]
     if roi is not None:
         full_small = full_img
@@ -484,11 +495,11 @@ def extract_id_card_face(
                 (int(round(fw * s)), int(round(fh * s))),
                 interpolation=cv2.INTER_AREA,
             )
-        candidates_to_try.append(("full_enhanced", enhance_id_card_image(full_small), "retinaface", 0))
+        candidates_to_try.append(("full_enhanced_mp", enhance_id_card_image(full_small), PRIMARY_ID_DETECTOR, 0))
 
     best_face: Optional[Dict[str, Any]] = None
     best_source_img: Optional[np.ndarray] = None
-    detector_used = "retinaface"
+    detector_used = PRIMARY_ID_DETECTOR
     rotation_applied = 0
     used_full_fallback = False
 
@@ -498,7 +509,7 @@ def extract_id_card_face(
             detector_backend=backend,
             anti_spoofing=False,
             align=True,
-            expand_percentage=0,
+            expand_percentage=10,
         )
         qualified = [
             f for f in detected
@@ -658,21 +669,21 @@ def verify_id_against_live(
         }
 
     # Step 2: Decode live webcam image(s)
-    live_bgr = decode_base64_image(live_image_base64, max_dim=640)
+    live_bgr = decode_base64_image(live_image_base64, max_dim=480)
     extra_frames_bgr: List[np.ndarray] = [live_bgr]
-    for fb64 in (live_frames_base64 or [])[:3]:
+    for fb64 in (live_frames_base64 or [])[:2]:
         try:
-            extra_frames_bgr.append(decode_base64_image(fb64, max_dim=480))
+            extra_frames_bgr.append(decode_base64_image(fb64, max_dim=320))
         except Exception:
             pass
 
-    # Step 3: Detect faces in live webcam frame + run MiniFASNet anti-spoofing
+    # Step 3: Detect faces in live webcam frame (fast MediaPipe first, RetinaFace fallback)
     detected = _extract_faces_safe(
         live_bgr,
-        detector_backend="retinaface",
+        detector_backend=PRIMARY_LIVE_DETECTOR,
         anti_spoofing=enforce_liveness,
         align=True,
-        expand_percentage=0,
+        expand_percentage=10,
     )
     qualified = [
         f for f in detected
@@ -682,6 +693,22 @@ def verify_id_against_live(
             int((f.get("facial_area") or {}).get("h", 0)),
         ) >= MIN_LIVE_FACE_PIXELS
     ]
+    if not qualified:
+        detected = _extract_faces_safe(
+            live_bgr,
+            detector_backend=FALLBACK_ID_DETECTOR,
+            anti_spoofing=enforce_liveness,
+            align=True,
+            expand_percentage=10,
+        )
+        qualified = [
+            f for f in detected
+            if float(f.get("confidence", 0.0)) >= MIN_LIVE_FACE_CONFIDENCE
+            and min(
+                int((f.get("facial_area") or {}).get("w", 0)),
+                int((f.get("facial_area") or {}).get("h", 0)),
+            ) >= MIN_LIVE_FACE_PIXELS
+        ]
 
     if len(qualified) == 0:
         return {
@@ -727,12 +754,28 @@ def verify_id_against_live(
         liveness_passed = True
 
     # Step 5: Compute Dual-Model Pretrained Embeddings (ArcFace + Facenet512)
+    # Also evaluate horizontally flipped live face (flip-TTA) to handle webcam mirroring/asymmetry
     aligned_live = live_face["face"]
+    aligned_live_flipped = np.ascontiguousarray(aligned_live[:, ::-1, :])
+
     live_arc = _compute_embedding_from_aligned_face(aligned_live, "ArcFace")
     live_fn = _compute_embedding_from_aligned_face(aligned_live, "Facenet512")
 
     dist_arc = cosine_distance(ref_arc, live_arc)
     dist_fn = cosine_distance(ref_fn, live_fn)
+
+    # If either model is borderline, check horizontally flipped live face and take the better match
+    if dist_arc > ARCFACE_ID_THRESHOLD * 0.90 or dist_fn > FACENET512_ID_THRESHOLD * 0.90:
+        live_arc_flip = _compute_embedding_from_aligned_face(aligned_live_flipped, "ArcFace")
+        live_fn_flip = _compute_embedding_from_aligned_face(aligned_live_flipped, "Facenet512")
+        dist_arc_flip = cosine_distance(ref_arc, live_arc_flip)
+        dist_fn_flip = cosine_distance(ref_fn, live_fn_flip)
+        if dist_arc_flip < dist_arc:
+            dist_arc = dist_arc_flip
+            live_arc = live_arc_flip
+        if dist_fn_flip < dist_fn:
+            dist_fn = dist_fn_flip
+            live_fn = live_fn_flip
 
     sim_arc = calibrated_similarity_pct(dist_arc, ARCFACE_ID_THRESHOLD)
     sim_fn = calibrated_similarity_pct(dist_fn, FACENET512_ID_THRESHOLD)
@@ -740,19 +783,25 @@ def verify_id_against_live(
     arc_pass = dist_arc <= ARCFACE_ID_THRESHOLD
     fn_pass = dist_fn <= FACENET512_ID_THRESHOLD
     combined_ratio = (
-        0.55 * (dist_arc / ARCFACE_ID_THRESHOLD)
-        + 0.45 * (dist_fn / FACENET512_ID_THRESHOLD)
+        0.50 * (dist_arc / ARCFACE_ID_THRESHOLD)
+        + 0.50 * (dist_fn / FACENET512_ID_THRESHOLD)
     )
 
-    # High-precision ensemble rule:
+    # Balanced cross-domain (ID card vs live webcam) ensemble rule:
     # - Both ArcFace and Facenet512 pass independently, OR
-    # - Combined normalized ratio <= 0.92 with neither model wildly disagreeing
+    # - Either model is a strong match and the other does not strongly reject, OR
+    # - Combined normalized ratio <= 0.98 with neither model strongly disagreeing
     match_passed = bool(
         (arc_pass and fn_pass)
         or (
-            combined_ratio <= 0.92
-            and dist_arc <= ARCFACE_ID_THRESHOLD + 0.03
-            and dist_fn <= FACENET512_ID_THRESHOLD + 0.06
+            (dist_arc <= ARCFACE_ID_THRESHOLD * 0.88 or dist_fn <= FACENET512_ID_THRESHOLD * 0.85)
+            and dist_arc <= ARCFACE_ID_THRESHOLD + 0.08
+            and dist_fn <= FACENET512_ID_THRESHOLD + 0.10
+        )
+        or (
+            combined_ratio <= 0.98
+            and dist_arc <= ARCFACE_ID_THRESHOLD + 0.06
+            and dist_fn <= FACENET512_ID_THRESHOLD + 0.08
         )
     )
 
@@ -841,14 +890,14 @@ def monitor_exam_frame(
     live_bgr = decode_base64_image(live_image_base64, max_dim=480)
     detected = _extract_faces_safe(
         live_bgr,
-        detector_backend="retinaface",
+        detector_backend=PRIMARY_LIVE_DETECTOR,
         anti_spoofing=False,
         align=True,
-        expand_percentage=0,
+        expand_percentage=10,
     )
     qualified = [
         f for f in detected
-        if float(f.get("confidence", 0.0)) >= 0.82
+        if float(f.get("confidence", 0.0)) >= 0.70
         and min(
             int((f.get("facial_area") or {}).get("w", 0)),
             int((f.get("facial_area") or {}).get("h", 0)),
