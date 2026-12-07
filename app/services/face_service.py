@@ -25,6 +25,7 @@ if hasattr(sys.stderr, "reconfigure"):
         pass
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+os.environ.setdefault("TF_USE_LEGACY_KERAS", "1")
 os.environ.setdefault("PYTHONUTF8", "1")
 
 import base64
@@ -43,8 +44,8 @@ logger = logging.getLogger("face_service")
 # Tuned Decision Thresholds (Cosine Distance on L2-normalized 512-D vectors)
 # ---------------------------------------------------------------------------
 # ID Card photo vs Live Webcam (accounts for print/lamination/age/lighting domain gap)
-ARCFACE_ID_THRESHOLD = 0.72        # DeepFace LFW default: 0.68
-FACENET512_ID_THRESHOLD = 0.48     # DeepFace LFW default: 0.30 (relaxed for printed ID cards)
+ARCFACE_ID_THRESHOLD = 0.76        # Printed/laminated ID vs live webcam (impostors typically > 0.85)
+FACENET512_ID_THRESHOLD = 0.54     # Printed/laminated ID vs live webcam (impostors typically > 0.68)
 
 # Live Webcam vs Verified Live Baseline (continuous exam monitoring)
 ARCFACE_LIVE_THRESHOLD = 0.64

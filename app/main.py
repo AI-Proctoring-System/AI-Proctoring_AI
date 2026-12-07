@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+from pathlib import Path
 
 # Ensure UTF-8 encoding on Windows before importing ML libraries
 if hasattr(sys.stdout, "reconfigure"):
@@ -15,16 +17,27 @@ if hasattr(sys.stderr, "reconfigure"):
         pass
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
+os.environ.setdefault("TF_USE_LEGACY_KERAS", "1")
 os.environ.setdefault("PYTHONUTF8", "1")
+
+# Ensure root AI directory is in python path
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 import logging
 import threading
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from config import config
 from app.api import face_verification
+from app.api.audio_router import router as audio_router
+from app.api.identity_router import router as identity_router
+from app.api.proctoring_router import router as proctoring_router
 from app.services.face_service import get_model_status, warmup_models
 from app.services.vision_service import InvalidImageError, analyze_frame_bytes
 
@@ -54,10 +67,13 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="AI Proctoring System - AI Service",
     description=(
-        "AI capabilities including face verification, object detection, "
-        "and live exam monitoring."
+        "AI capabilities including Google YAMNet smart audio monitoring, "
+        "face verification (YuNet/RetinaFace + ArcFace + FaceNet512 + FasNet), "
+        "YOLO object detection, and live exam monitoring."
     ),
-    version="1.0.0",
+    version="2.0.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
     lifespan=lifespan,
 )
 
@@ -72,15 +88,44 @@ app.add_middleware(
 )
 
 
-@app.get("/")
+@app.middleware("http")
+async def add_process_time_header(request: Request, call_next):
+    start_time = time.time()
+    try:
+        response = await call_next(request)
+        process_time = time.time() - start_time
+        response.headers["X-Process-Time"] = f"{process_time:.4f}s"
+        return response
+    except Exception as exc:
+        process_time = time.time() - start_time
+        return JSONResponse(
+            status_code=500,
+            content={
+                "success": False,
+                "error": "Internal Server Error",
+                "detail": str(exc),
+                "process_time": f"{process_time:.4f}s",
+            },
+        )
+
+
+@app.get("/", tags=["Health & System"])
 def read_root():
     return {
         "message": "Welcome to the AI Proctoring System AI Service API",
+        "status": "ONLINE",
         "models": get_model_status(),
+        "modules": {
+            "audio_monitoring": "Google YAMNet (521 AudioSet classes)",
+            "identity_verification": "YuNet/RetinaFace + ArcFace + FaceNet512 + FasNet",
+            "vision_monitoring": "Dual YOLO Object & Person Detection",
+            "orchestrator": "Proctoring Session Engine Active",
+        },
+        "docs_url": "/docs",
     }
 
 
-@app.get("/health")
+@app.get("/health", tags=["Health & System"])
 def health_check():
     model_info = get_model_status()
     return {
@@ -90,7 +135,7 @@ def health_check():
     }
 
 
-@app.post("/api/vision/analyze")
+@app.post("/api/vision/analyze", tags=["Vision Monitoring"])
 async def analyze_vision_frame(
     file: UploadFile = File(...),
     attempt_id: str | None = Form(None),
@@ -107,5 +152,18 @@ async def analyze_vision_frame(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-# Register face-verification endpoints
+# Register all API routers (Face Verification, YAMNet Audio, Identity, Proctoring)
 app.include_router(face_verification.router)
+app.include_router(audio_router)
+app.include_router(identity_router)
+app.include_router(proctoring_router)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(
+        "app.main:app",
+        host=config.server.host,
+        port=config.server.port,
+        reload=config.server.reload,
+    )
