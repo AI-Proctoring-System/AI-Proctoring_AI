@@ -70,13 +70,17 @@ async def get_audio_categories():
             "speech_threshold": config.audio.speech_threshold,
             "whisper_threshold": config.audio.whisper_threshold,
             "door_threshold": config.audio.door_threshold,
+            "ringtone_threshold": config.audio.ringtone_threshold,
+            "media_threshold": config.audio.media_threshold,
             "background_threshold": config.audio.background_threshold,
             "min_speech_duration_to_flag": config.audio.min_speech_duration_to_flag,
             "consecutive_chunks_required": config.audio.consecutive_chunks_required
         },
         "suspicious_categories": {
             "human_voice": config.audio.suspicious_speech_classes,
-            "door_events": config.audio.suspicious_door_classes
+            "door_events": config.audio.suspicious_door_classes,
+            "mobile_ringtone": config.audio.suspicious_ringtone_classes,
+            "media_playback": config.audio.suspicious_media_classes
         },
         "normal_background_categories": config.audio.normal_background_classes
     }
