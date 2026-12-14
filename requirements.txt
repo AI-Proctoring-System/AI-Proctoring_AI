@@ -1,17 +1,40 @@
-fastapi
-uvicorn[standard]
-python-multipart
-pydantic
-numpy
-pillow
-opencv-python
-deepface
-tf-keras
+# =============================================================================
+# AI Proctoring System - Dependencies (AI Folder)
+# =============================================================================
+
+# Web Framework & API Server
+fastapi>=0.110.0
+uvicorn[standard]>=0.28.0
+pydantic>=2.6.0
+python-multipart>=0.0.9
+
+# Deep Learning & Neural Models
+tensorflow>=2.15.0
+tensorflow-hub>=0.16.1
+tf-keras>=2.15.0
+torch
+torchvision
+
+# Audio Processing & Real-time Microphone Streaming (YAMNet & VAD/Speech)
+sounddevice>=0.4.6
+librosa>=0.10.1
+soundfile>=0.12.1
+scipy>=1.12.0
+silero-vad
+openai-whisper
+
+# Computer Vision & Biometric Face Verification
+opencv-python>=4.9.0
+face_recognition>=1.3.0
+deepface>=0.0.85
 retina-face
 mtcnn
 mediapipe
 ultralytics
-silero-vad
-openai-whisper
-torch
-torchvision
+numpy>=1.26.0
+Pillow>=10.2.0
+
+# Utilities
+setuptools>=77.0.3,<81
+requests>=2.31.0
+python-dotenv>=1.0.1

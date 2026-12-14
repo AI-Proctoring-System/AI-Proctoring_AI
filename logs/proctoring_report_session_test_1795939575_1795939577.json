@@ -1,0 +1,29 @@
+{
+  "success": true,
+  "session_id": "session_test_1795939575",
+  "candidate_id": "STD_1001",
+  "candidate_name": "Muhammad Ali",
+  "status": "COMPLETED",
+  "duration_seconds": 1.62,
+  "integrity_score": 100.0,
+  "risk_level": "LOW",
+  "summary": {
+    "total_incidents": 0,
+    "critical_incidents_count": 0,
+    "warning_incidents_count": 0,
+    "audio_critical_events_count": 0,
+    "face_violations_count": 0,
+    "reverification_checks_performed": 0
+  },
+  "audio_statistics": {},
+  "incident_timeline": [],
+  "initial_verification": {
+    "is_verified": true,
+    "confidence_score": 100.0,
+    "distance": 0.0,
+    "tolerance": 0.5,
+    "faces_detected_count": 1,
+    "message": "Identity Verified Successfully. Confidence: 100.0% (Distance: 0.000 <= 0.5)",
+    "timestamp": 1795939575.895
+  }
+}
