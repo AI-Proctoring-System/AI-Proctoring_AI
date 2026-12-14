@@ -171,6 +171,8 @@ class AudioMonitor:
     _class_names: List[str] = []
     _speech_class_indices: Set[int] = set()
     _door_class_indices: Set[int] = set()
+    _ringtone_class_indices: Set[int] = set()
+    _media_class_indices: Set[int] = set()
     _normal_class_indices: Set[int] = set()
     _critical_class_indices: Set[int] = set()
 
@@ -184,6 +186,8 @@ class AudioMonitor:
         self.speech_threshold = self.config.speech_threshold
         self.whisper_threshold = self.config.whisper_threshold
         self.door_threshold = self.config.door_threshold
+        self.ringtone_threshold = self.config.ringtone_threshold
+        self.media_threshold = self.config.media_threshold
         self.background_threshold = self.config.background_threshold
         self.critical_threshold = self.config.critical_threshold
         self.normal_threshold = self.config.normal_threshold
@@ -205,6 +209,8 @@ class AudioMonitor:
             self.class_names = AudioMonitor._class_names
             self.speech_class_indices = AudioMonitor._speech_class_indices
             self.door_class_indices = AudioMonitor._door_class_indices
+            self.ringtone_class_indices = AudioMonitor._ringtone_class_indices
+            self.media_class_indices = AudioMonitor._media_class_indices
             self.normal_class_indices = AudioMonitor._normal_class_indices
             self.critical_class_indices = AudioMonitor._critical_class_indices
             return
@@ -223,11 +229,15 @@ class AudioMonitor:
 
         speech_set = {s.lower() for s in self.config.suspicious_speech_classes}
         door_set = {d.lower() for d in self.config.suspicious_door_classes}
+        ringtone_set = {r.lower() for r in self.config.suspicious_ringtone_classes}
+        media_set = {m.lower() for m in self.config.suspicious_media_classes}
         normal_set = {n.lower() for n in self.config.normal_background_classes}
         critical_kw = [kw.lower() for kw in self.config.critical_keywords]
 
         speech_indices = set()
         door_indices = set()
+        ringtone_indices = set()
+        media_indices = set()
         normal_indices = set()
         critical_indices = set()
 
@@ -237,6 +247,10 @@ class AudioMonitor:
                 speech_indices.add(idx)
             if name_lower in door_set:
                 door_indices.add(idx)
+            if name_lower in ringtone_set:
+                ringtone_indices.add(idx)
+            if name_lower in media_set:
+                media_indices.add(idx)
             if name_lower in normal_set:
                 normal_indices.add(idx)
             for kw in critical_kw:
@@ -247,17 +261,23 @@ class AudioMonitor:
         AudioMonitor._class_names = self.class_names
         AudioMonitor._speech_class_indices = speech_indices
         AudioMonitor._door_class_indices = door_indices
+        AudioMonitor._ringtone_class_indices = ringtone_indices
+        AudioMonitor._media_class_indices = media_indices
         AudioMonitor._normal_class_indices = normal_indices
         AudioMonitor._critical_class_indices = critical_indices
 
         self.speech_class_indices = speech_indices
         self.door_class_indices = door_indices
+        self.ringtone_class_indices = ringtone_indices
+        self.media_class_indices = media_indices
         self.normal_class_indices = normal_indices
         self.critical_class_indices = critical_indices
 
         logger.info(
             f"Loaded {len(self.class_names)} YAMNet classes: "
-            f"{len(speech_indices)} speech, {len(door_indices)} door, {len(normal_indices)} background."
+            f"{len(speech_indices)} speech, {len(door_indices)} door, "
+            f"{len(ringtone_indices)} ringtone, {len(media_indices)} media, "
+            f"{len(normal_indices)} ignored background."
         )
 
     def _load_yamnet_model(self) -> None:
@@ -308,8 +328,16 @@ class AudioMonitor:
         """Checks if class name belongs to door or physical entry categories."""
         return class_name.lower() in {d.lower() for d in self.config.suspicious_door_classes}
 
+    def is_ringtone_class(self, class_name: str) -> bool:
+        """Checks if class name belongs to mobile ringtone, telephone, or alarm categories."""
+        return class_name.lower() in {r.lower() for r in self.config.suspicious_ringtone_classes}
+
+    def is_media_class(self, class_name: str) -> bool:
+        """Checks if class name belongs to music, songs, TV, or radio playback categories."""
+        return class_name.lower() in {m.lower() for m in self.config.suspicious_media_classes}
+
     def is_normal_background_class(self, class_name: str) -> bool:
-        """Checks if class name belongs to normal ambient / background categories."""
+        """Checks if class name belongs to normal ambient / background categories (birds, animals, street/vendors, appliances)."""
         return class_name.lower() in {n.lower() for n in self.config.normal_background_classes}
 
     def preprocess_audio(self, audio_data: np.ndarray, input_sample_rate: int = 16000) -> np.ndarray:
@@ -473,9 +501,11 @@ class AudioMonitor:
         top_predictions = [(self.class_names[i], float(scores_mean[i])) for i in top_indices[:5]]
         top_class_name, top_score = top_predictions[0]
 
-        # Scan for speech, door, and background events
+        # Scan for speech, door, ringtone, media, and normal background events
         speech_events: List[Tuple[str, float]] = []
         door_events: List[Tuple[str, float]] = []
+        ringtone_events: List[Tuple[str, float]] = []
+        media_events: List[Tuple[str, float]] = []
         background_events: List[Tuple[str, float]] = []
         critical_events: List[SoundEvent] = []
         normal_events: List[SoundEvent] = []
@@ -484,17 +514,23 @@ class AudioMonitor:
             score = float(scores_mean[idx])
             name = self.class_names[idx]
 
-            # Categorize
-            if idx in self.speech_class_indices or self.is_speech_class(name):
-                threshold = self.whisper_threshold if "whisper" in name.lower() else self.speech_threshold
-                if score >= threshold:
-                    speech_events.append((name, score))
+            # Categorize (normal background check first for explicitly ignored birds/animals/street/vendors)
+            if idx in self.normal_class_indices or self.is_normal_background_class(name):
+                if score >= self.background_threshold:
+                    background_events.append((name, score))
+            elif idx in self.ringtone_class_indices or self.is_ringtone_class(name):
+                if score >= self.ringtone_threshold:
+                    ringtone_events.append((name, score))
             elif idx in self.door_class_indices or self.is_door_class(name):
                 if score >= self.door_threshold:
                     door_events.append((name, score))
-            elif idx in self.normal_class_indices or self.is_normal_background_class(name):
-                if score >= self.background_threshold:
-                    background_events.append((name, score))
+            elif idx in self.speech_class_indices or self.is_speech_class(name):
+                threshold = self.whisper_threshold if "whisper" in name.lower() else self.speech_threshold
+                if score >= threshold:
+                    speech_events.append((name, score))
+            elif idx in self.media_class_indices or self.is_media_class(name):
+                if score >= self.media_threshold:
+                    media_events.append((name, score))
 
             # Backwards compatibility lists
             is_crit = idx in self.critical_class_indices or self.is_critical_class(name)
@@ -505,6 +541,8 @@ class AudioMonitor:
 
         speech_events.sort(key=lambda x: x[1], reverse=True)
         door_events.sort(key=lambda x: x[1], reverse=True)
+        ringtone_events.sort(key=lambda x: x[1], reverse=True)
+        media_events.sort(key=lambda x: x[1], reverse=True)
         background_events.sort(key=lambda x: x[1], reverse=True)
         critical_events.sort(key=lambda x: x.confidence, reverse=True)
         normal_events.sort(key=lambda x: x.confidence, reverse=True)
@@ -519,18 +557,41 @@ class AudioMonitor:
         selected_confidence = top_score
         event_duration = duration
 
-        # Check if background ambient noise is clearly dominant
+        # Check if normal environmental noise (birds, animals, fan, AC, traffic, street vendors) is dominant
         background_dominant = False
         if background_events and self.config.suppress_when_background_dominant:
             top_bg_name, top_bg_score = background_events[0]
-            # If top prediction is a normal background sound (e.g. fan, AC, traffic, dog barking)
             if self.is_normal_background_class(top_class_name):
                 background_dominant = True
-            elif speech_events and (top_bg_score > speech_events[0][1] * 1.5):
+            elif speech_events and (top_bg_score > speech_events[0][1] * 1.4):
+                background_dominant = True
+            elif media_events and (top_bg_score > media_events[0][1] * 1.4):
                 background_dominant = True
 
-        if speech_events and not (background_dominant and speech_events[0][1] < 0.60):
-            # Human speech detected
+        # Priority: 1) Mobile ringtone/alarm, 2) Door sound, 3) Human voice/speech, 4) Media/music/song
+        if ringtone_events and not (background_dominant and ringtone_events[0][1] < 0.45):
+            best_ring_name, best_ring_score = ringtone_events[0]
+            selected_class = best_ring_name
+            selected_confidence = best_ring_score
+            event_type = "mobile_ringtone"
+            is_suspicious = True
+            is_flagged = best_ring_score >= self.ringtone_threshold
+
+            if session_id:
+                self._reset_temporal_state(session_id)
+
+        elif door_events and not (background_dominant and door_events[0][1] < 0.45):
+            best_door_name, best_door_score = door_events[0]
+            selected_class = best_door_name
+            selected_confidence = best_door_score
+            event_type = "door_event"
+            is_suspicious = True
+            is_flagged = best_door_score >= self.door_threshold
+
+            if session_id:
+                self._reset_temporal_state(session_id)
+
+        elif speech_events and not (background_dominant and speech_events[0][1] < 0.60):
             best_speech_name, best_speech_score = speech_events[0]
             selected_class = best_speech_name
             selected_confidence = best_speech_score
@@ -544,26 +605,24 @@ class AudioMonitor:
                 )
                 event_duration = merged_duration
             else:
-                # Standalone chunk evaluation: flag if high confidence or exceeds threshold
                 is_flagged = (
                     best_speech_score >= self.config.high_confidence_immediate_flag or
                     best_speech_score >= self.speech_threshold
                 )
 
-        elif door_events and not (background_dominant and door_events[0][1] < 0.50):
-            # Door or physical intrusion sound detected
-            best_door_name, best_door_score = door_events[0]
-            selected_class = best_door_name
-            selected_confidence = best_door_score
-            event_type = "door_event"
+        elif media_events and not (background_dominant and media_events[0][1] < 0.55):
+            best_media_name, best_media_score = media_events[0]
+            selected_class = best_media_name
+            selected_confidence = best_media_score
+            event_type = "media_playback"
             is_suspicious = True
-            is_flagged = best_door_score >= self.door_threshold
+            is_flagged = best_media_score >= self.media_threshold
 
             if session_id:
                 self._reset_temporal_state(session_id)
 
         elif background_events:
-            # Normal environmental sound
+            # Normal environmental sound (birds, animals, fan, AC, traffic, street vendors)
             best_bg_name, best_bg_score = background_events[0]
             selected_class = best_bg_name
             selected_confidence = best_bg_score
@@ -575,7 +634,6 @@ class AudioMonitor:
                 self._reset_temporal_state(session_id)
 
         else:
-            # Other general sound / ambient noise
             is_suspicious = False
             is_flagged = False
             event_type = "normal_sound"

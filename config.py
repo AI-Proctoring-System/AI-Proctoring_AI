@@ -42,7 +42,9 @@ class AudioConfig:
     # Detection Thresholds (Configurable)
     speech_threshold: float = 0.35         # Minimum confidence for speech / conversation detection
     whisper_threshold: float = 0.25        # Minimum confidence for whispering detection
-    door_threshold: float = 0.30           # Minimum confidence for door / knock / slam detection
+    door_threshold: float = 0.28           # Minimum confidence for door / knock / slam detection
+    ringtone_threshold: float = 0.25       # Minimum confidence for mobile ringtone / phone / alarm detection
+    media_threshold: float = 0.30          # Minimum confidence for media / music / song / TV / radio detection
     background_threshold: float = 0.20     # Minimum confidence for normal ambient noise detection
     critical_threshold: float = 0.03       # Backwards compatibility sensitivity threshold
     normal_threshold: float = 0.20         # Backwards compatibility normal sound threshold
@@ -50,7 +52,7 @@ class AudioConfig:
     # False-positive reduction parameters
     min_speech_duration_to_flag: float = 1.5   # Seconds of speech needed before triggering suspicious alert
     consecutive_chunks_required: int = 2       # Consecutive chunks required if confidence is moderate
-    high_confidence_immediate_flag: float = 0.70  # Single chunk immediately flags if confidence exceeds this
+    high_confidence_immediate_flag: float = 0.55  # Single chunk immediately flags if confidence exceeds this
     suppress_when_background_dominant: bool = True # Suppress low-confidence speech if background noise is dominant
     energy_threshold_rms: float = 0.005        # RMS energy threshold to filter digital / ambient silence
     
@@ -84,25 +86,47 @@ class AudioConfig:
         "Cupboard open or close",
         "Drawer open or close"
     ])
+
+    suspicious_ringtone_classes: List[str] = field(default_factory=lambda: [
+        "Telephone",
+        "Telephone bell ringing",
+        "Ringtone",
+        "Telephone dialing, DTMF",
+        "Alarm",
+        "Alarm clock",
+        "Buzzer",
+        "Beep, bleep"
+    ])
+
+    suspicious_media_classes: List[str] = field(default_factory=lambda: [
+        "Music",
+        "Singing",
+        "Child singing",
+        "Synthetic singing",
+        "Song",
+        "Pop music",
+        "Hip hop music",
+        "Rock music",
+        "Electronic music",
+        "Background music",
+        "Theme music",
+        "Jingle (music)",
+        "Soundtrack music",
+        "Video game music",
+        "Dance music",
+        "Wedding music",
+        "Music of Asia",
+        "Music of Bollywood",
+        "Traditional music",
+        "Independent music",
+        "Television",
+        "Radio"
+    ])
     
     normal_background_classes: List[str] = field(default_factory=lambda: [
+        # Appliances & ambient room noise
         "Mechanical fan",
         "Air conditioning",
-        "Traffic noise, roadway noise",
-        "Motor vehicle (road)",
-        "Car",
-        "Bus",
-        "Truck",
-        "Dog",
-        "Bark",
-        "Yip",
-        "Howl",
-        "Bow-wow",
-        "Growling",
-        "Whimper (dog)",
-        "Animal",
-        "Domestic animals, pets",
-        "Cat",
         "Silence",
         "White noise",
         "Pink noise",
@@ -111,7 +135,78 @@ class AudioConfig:
         "Vibration",
         "Computer keyboard",
         "Typing",
-        "Background noise",
+        "Wind",
+        "Wind noise (microphone)",
+        "Rain",
+        "Thunder",
+        # Birds chirping (explicitly ignored)
+        "Bird",
+        "Bird vocalization, bird call, bird song",
+        "Chirp, tweet",
+        "Squawk",
+        "Pigeon, dove",
+        "Coo",
+        "Crow",
+        "Caw",
+        "Owl",
+        "Hoot",
+        "Bird flight, flapping wings",
+        "Chirp tone",
+        # Animals (explicitly ignored)
+        "Animal",
+        "Domestic animals, pets",
+        "Dog",
+        "Bark",
+        "Yip",
+        "Howl",
+        "Bow-wow",
+        "Growling",
+        "Whimper (dog)",
+        "Canidae, dogs, wolves",
+        "Cat",
+        "Purr",
+        "Meow",
+        "Hiss",
+        "Caterwaul",
+        "Livestock, farm animals, working animals",
+        "Horse",
+        "Cattle, bovinae",
+        "Pig",
+        "Goat",
+        "Sheep",
+        "Fowl",
+        "Chicken, rooster",
+        "Crowing, cock-a-doodle-doo",
+        "Wild animals",
+        "Frog",
+        "Insect",
+        "Cricket",
+        "Mosquito",
+        "Fly, housefly",
+        # Street, traffic & outside vendor ambience (explicitly ignored)
+        "Outside, urban or manmade",
+        "Outside, rural or natural",
+        "Traffic noise, roadway noise",
+        "Vehicle",
+        "Motor vehicle (road)",
+        "Car",
+        "Car passing by",
+        "Vehicle horn, car horn, honking",
+        "Car alarm",
+        "Truck",
+        "Air horn, truck horn",
+        "Bus",
+        "Ice cream truck, ice cream van",
+        "Emergency vehicle",
+        "Police car (siren)",
+        "Ambulance (siren)",
+        "Fire engine, fire truck (siren)",
+        "Siren",
+        "Train horn",
+        "Railroad car, train wagon",
+        "Hubbub, speech noise, speech babble",
+        "Chatter",
+        "Crowd",
         "Environmental noise"
     ])
     
@@ -191,7 +286,7 @@ class ServerConfig:
 class BackendConfig:
     """Configuration for communicating with the NestJS Proctoring Backend."""
     
-    api_base_url: str = os.getenv("BACKEND_API_URL", "http://localhost:5000")
+    api_base_url: str = os.getenv("BACKEND_API_URL", "http://localhost:3001")
     telemetry_ai_path: str = "/telemetry/{attempt_id}/ai"
     request_timeout_seconds: float = 5.0
     enabled: bool = os.getenv("BACKEND_TELEMETRY_ENABLED", "true").lower() == "true"

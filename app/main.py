@@ -32,6 +32,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from config import config
 from app.api import face_verification
@@ -39,6 +40,11 @@ from app.api.audio_router import router as audio_router
 from app.api.identity_router import router as identity_router
 from app.api.proctoring_router import router as proctoring_router
 from app.services.face_service import get_model_status, warmup_models
+from app.services.gaze_service import (
+    analyze_gaze_and_neck,
+    get_gaze_model_status,
+    warmup_gaze_model,
+)
 from app.services.vision_service import InvalidImageError, analyze_frame_bytes
 
 
@@ -53,7 +59,8 @@ logger = logging.getLogger("ai_service")
 def _background_warmup() -> None:
     logger.info("Background warmup: loading pretrained ML models...")
     status = warmup_models()
-    logger.info("Background warmup complete. Models status: %s", status)
+    gaze_status = warmup_gaze_model()
+    logger.info("Background warmup complete. Models status: %s | Gaze: %s", status, gaze_status)
 
 
 @asynccontextmanager
@@ -114,10 +121,14 @@ def read_root():
     return {
         "message": "Welcome to the AI Proctoring System AI Service API",
         "status": "ONLINE",
-        "models": get_model_status(),
+        "models": {
+            **get_model_status(),
+            "mediapipe_gaze": get_gaze_model_status(),
+        },
         "modules": {
             "audio_monitoring": "Google YAMNet (521 AudioSet classes)",
             "identity_verification": "YuNet/RetinaFace + ArcFace + FaceNet512 + FasNet",
+            "gaze_and_neck_tracking": "MediaPipe FaceLandmarker (Eyeball Gaze + 3D Head/Neck Pose)",
             "vision_monitoring": "Dual YOLO Object & Person Detection",
             "orchestrator": "Proctoring Session Engine Active",
         },
@@ -128,11 +139,37 @@ def read_root():
 @app.get("/health", tags=["Health & System"])
 def health_check():
     model_info = get_model_status()
+    gaze_info = get_gaze_model_status()
     return {
         "status": "healthy" if model_info["ready"] else "warming_up",
         "service": "AI Proctoring AI Service",
-        "models": model_info["models"],
+        "models": {
+            **model_info["models"],
+            "mediapipe_gaze": gaze_info["ready"],
+        },
     }
+
+
+class GazeAnalyzeRequest(BaseModel):
+    live_image: str
+    session_id: str | None = None
+
+
+@app.post("/api/gaze/analyze", tags=["MediaPipe Gaze & Neck Tracking"])
+def analyze_gaze_frame(payload: GazeAnalyzeRequest):
+    """
+    Analyze a live exam webcam frame with MediaPipe to track eyeball gaze direction
+    (Center, Looking Left/Right/Up/Down) and 3D head/neck pose (yaw, pitch, roll).
+    """
+    try:
+        return analyze_gaze_and_neck(
+            live_image_base64=payload.live_image,
+            session_id=payload.session_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Gaze analysis failed: {exc}") from exc
 
 
 @app.post("/api/vision/analyze", tags=["Vision Monitoring"])
